@@ -1,8 +1,8 @@
-
 import os
 import json
 import logging
 from pathlib import Path
+from html import escape
 
 from telegram import Update
 from telegram.ext import (
@@ -162,6 +162,97 @@ async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+# ---------------- ОТПРАВКА СООБЩЕНИЯ УЧАСТНИКУ ----------------
+
+async def send_to_user(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    message = update.effective_message
+    chat = update.effective_chat
+    admin = update.effective_user
+
+    if not message or not chat or not admin:
+        return
+
+    if chat.type not in ("group", "supergroup"):
+        await message.reply_text(
+            "Эта команда работает только в группе."
+        )
+        return
+
+    # Проверяем, что команду отправил администратор этой группы.
+    try:
+        member = await context.bot.get_chat_member(
+            chat_id=chat.id,
+            user_id=admin.id
+        )
+
+        if member.status not in ("administrator", "creator"):
+            await message.reply_text(
+                "Команда доступна только администраторам группы."
+            )
+            return
+
+    except Exception:
+        logger.exception("Не удалось проверить права администратора")
+        await message.reply_text(
+            "Не удалось проверить права администратора. "
+            "Проверь, что бот добавлен в группу."
+        )
+        return
+
+    # Команда должна быть ответом на сообщение нужного участника.
+    replied = message.reply_to_message
+
+    if not replied or not replied.from_user:
+        await message.reply_text(
+            "Сначала ответь на сообщение нужного человека, "
+            "затем отправь:\n"
+            "/send текст сообщения"
+        )
+        return
+
+    target = replied.from_user
+
+    if target.is_bot:
+        await message.reply_text(
+            "Боту сообщение отправлять не будем."
+        )
+        return
+
+    if not context.args:
+        await message.reply_text(
+            "После /send напиши текст сообщения."
+        )
+        return
+
+    text_to_send = " ".join(context.args).strip()
+
+    if not text_to_send:
+        await message.reply_text(
+            "Сообщение пустое. Добавь текст после /send."
+        )
+        return
+
+    try:
+        await context.bot.send_message(
+            chat_id=chat.id,
+            text=f"{target.mention_html()}, {escape(text_to_send)}",
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
+
+        await message.reply_text("Готово, сообщение отправлено.")
+
+    except Exception:
+        logger.exception("Ошибка отправки сообщения участнику")
+        await message.reply_text(
+            "Не получилось отправить сообщение. "
+            "Подробности есть в логах бота."
+        )
+
+
 # ---------------- ОБРАБОТКА СООБЩЕНИЙ ----------------
 
 async def reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -246,7 +337,7 @@ async def reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
         answer = str(result.get("text") or "").strip()
         voice_key = result.get("voice")
 
-        # Проверяем, что модель выбрала существующую запись
+        # Проверяем, что модель выбрала существующую запись.
         if voice_key not in VOICE_FILES:
             voice_key = None
 
@@ -263,13 +354,13 @@ async def reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     candidate
                 )
 
-        # Сохраняем сообщение пользователя
+        # Сохраняем сообщение пользователя.
         history.append({
             "role": "user",
             "text": user_text
         })
 
-        # Отправляем голосовое
+        # Отправляем голосовое.
         if voice_path:
             with voice_path.open("rb") as audio:
                 await update.message.reply_voice(voice=audio)
@@ -312,6 +403,7 @@ def main():
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("reset", reset))
+    app.add_handler(CommandHandler("send", send_to_user))
 
     app.add_handler(
         MessageHandler(
