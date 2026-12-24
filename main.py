@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 VOICE_FILES = {
     "arrival": "Ты там когда подъедешь.ogg",
     "advice": "Слушай больше.ogg",
-    "warning": "Если поймёшь что пиздец - звони.ogg",
+    "warning": "Если поймёшь что пиздец, то звони пиши.ogg",
     "doubt": "Ох не пиздит бы ты.ogg",
     "refusal": "Пиздуй в дрочильню.ogg",
     "annoyed": "Заткнись уже.ogg",
