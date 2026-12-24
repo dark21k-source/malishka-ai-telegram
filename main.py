@@ -3,7 +3,6 @@ import os
 import json
 import logging
 from pathlib import Path
-from collections import defaultdict
 
 from telegram import Update
 from telegram.ext import (
@@ -23,9 +22,13 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 MODEL = "gemini-3.5-flash-lite"
 
+BASE_DIR = Path(__file__).resolve().parent
+
 HISTORY_FILE = Path(
-    os.getenv("HISTORY_FILE", "chat_history.json")
+    os.getenv("HISTORY_FILE", str(BASE_DIR / "chat_history.json"))
 )
+
+VOICE_DIR = BASE_DIR / "voice"
 
 MAX_CONTEXT_MESSAGES = 30
 
@@ -43,6 +46,19 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
+
+# ---------------- ГОЛОСОВЫЕ СЕРЁГИ ----------------
+
+VOICE_FILES = {
+    "arrival": "Ты там когда подъедешь.ogg",
+    "advice": "Слушай больше.ogg",
+    "warning": "Если поймёшь что пиздец - звони.ogg",
+    "doubt": "Ох не пиздит бы ты.ogg",
+    "refusal": "Пиздуй в дрочильню.ogg",
+    "annoyed": "Заткнись уже.ogg",
+    "teasing": "Ах ты шулупень.ogg",
+    "aggressive": "Я щас всех выебу в этом городе.ogg",
+}
 
 # ---------------- ЛИЧНОСТЬ СЕРЁГИ ----------------
 
@@ -71,8 +87,6 @@ PERSONALITY = """
 - Никакого канцелярита.
 - Не начинай каждый ответ с приветствия.
 - Не читай нравоучений.
-- Не пытайся постоянно давать советы.
-- Не пиши длинные лекции без необходимости.
 - Не повторяй одни и те же шутки.
 - Не говори, что ты искусственный интеллект.
 - Не называй себя ChatGPT или Gemini.
@@ -110,6 +124,8 @@ chat_history = load_history()
 
 def save_history():
     try:
+        HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+
         temp_file = HISTORY_FILE.with_suffix(".tmp")
 
         with temp_file.open("w", encoding="utf-8") as file:
@@ -169,11 +185,46 @@ async def reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         )
 
+    voice_options = "\n".join(
+        f"- {key}: {filename}"
+        for key, filename in VOICE_FILES.items()
+    )
+
+    selection_instruction = f"""
+Ответь на последнее сообщение от лица Серёги.
+
+У тебя есть готовые голосовые записи. Выбирай их только тогда,
+когда фраза действительно подходит к ситуации и контексту.
+Не подбирай голосовое просто по одному похожему слову.
+Не отправляй грубую запись, если она неуместна.
+Если ни одна запись не подходит, ответь обычным коротким текстом.
+
+Доступные голосовые:
+{voice_options}
+
+Верни строго JSON такого вида:
+{{
+  "text": "Текстовый ответ или пустая строка",
+  "voice": "ключ голосового или null"
+}}
+
+Правила:
+1. Если выбрал голосовое, в поле voice укажи только его ключ,
+   а text оставь пустым.
+2. Если голосовое не подходит, voice должен быть null,
+   а в text напиши естественный ответ Серёги.
+3. Никогда не придумывай новые ключи.
+4. Учитывай историю разговора.
+5. Не отправляй одну и ту же фразу невпопад.
+"""
+
     contents.append(
         types.Content(
             role="user",
             parts=[
-                types.Part.from_text(text=user_text)
+                types.Part.from_text(
+                    text=user_text + "\n\n" + selection_instruction
+                )
             ]
         )
     )
@@ -186,31 +237,63 @@ async def reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 system_instruction=PERSONALITY,
                 temperature=0.95,
                 max_output_tokens=700,
+                response_mime_type="application/json",
             ),
         )
 
-        answer = response.text
+        result = json.loads(response.text)
 
-        if not answer:
-            answer = "Чёт я завис. Повтори, что сказал."
+        answer = str(result.get("text") or "").strip()
+        voice_key = result.get("voice")
 
+        # Проверяем, что модель выбрала существующую запись
+        if voice_key not in VOICE_FILES:
+            voice_key = None
+
+        voice_path = None
+
+        if voice_key:
+            candidate = VOICE_DIR / VOICE_FILES[voice_key]
+
+            if candidate.is_file():
+                voice_path = candidate
+            else:
+                logger.warning(
+                    "Не найдено голосовое: %s",
+                    candidate
+                )
+
+        # Сохраняем сообщение пользователя
         history.append({
             "role": "user",
             "text": user_text
         })
 
-        history.append({
-            "role": "model",
-            "text": answer
-        })
+        # Отправляем голосовое
+        if voice_path:
+            with voice_path.open("rb") as audio:
+                await update.message.reply_voice(voice=audio)
 
-        # Сохраняем всю переписку на диск
+            history.append({
+                "role": "model",
+                "text": f"[Серёга отправил голосовое: {voice_path.name}]"
+            })
+
+        else:
+            if not answer:
+                answer = "Чёт я завис. Повтори, что сказал."
+
+            await update.message.reply_text(answer)
+
+            history.append({
+                "role": "model",
+                "text": answer
+            })
+
         save_history()
 
-        await update.message.reply_text(answer)
-
     except Exception:
-        logger.exception("Ошибка Gemini API")
+        logger.exception("Ошибка обработки сообщения")
 
         await update.message.reply_text(
             "Блин, связь опять отвалилась. "
